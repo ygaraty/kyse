@@ -22,7 +22,7 @@ DEFAULT_CORPUS = Path("data/english.txt")
 
 EXAMPLES = """\
 examples:
-  kyse export ../models/qwen3.5-0.8b qwen-0.8b     # Hugging Face checkpoint -> model.bin + tokenizer.bin
+  kyse export models/qwen3.5-0.8b qwen-0.8b        # Hugging Face checkpoint -> model.bin + tokenizer.bin
   kyse data                                        # English corpus and benchmark sets into data/
   kyse compress qwen-0.8b en-int8                  # int8, English vocabulary
   kyse compress qwen-0.8b en-int4 -p int4-mixed    # int4 with AWQ and int8 where int4 hurts
@@ -235,8 +235,8 @@ def cmd_compress(a):
     say("wrote %s/ in %s: %s, %.0f%% smaller than the source (%s)%s" % (
         out, duration(time.time() - t0), mb(size), 100 * (1 - size / src), mb(src),
         "" if keep is None else "; vocabulary %s -> %s tokens" % ("{:,}".format(len(tokens)), "{:,}".format(len(keep)))))
-    say("try it:   ./qwen %s/model.bin" % out)
-    say("measure:  ./bench bpb %s/model.bin data/wiki.test.txt -k 8" % out)
+    say("try it:   qwen %s/model.bin" % out)
+    say("measure:  bench bpb %s/model.bin data/wiki.test.txt -k 8" % out)
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +356,7 @@ def parser():
     g = p.add_argument_group("calibration")
     g.add_argument("--calib-text", metavar="FILE", help="text to calibrate on (default: the first corpus file)")
     g.add_argument("--calib", metavar="STATS", help="statistics from `bench calib`, instead of calibrating")
-    g.add_argument("--bench", metavar="PATH", help="the C bench tool (default: ./bench or the checkout's)")
+    g.add_argument("--bench", metavar="PATH", help="path to `bench` from nham (or set $KYSE_BENCH / put on PATH)")
     p.set_defaults(run=cmd_compress)
 
     p = sub.add_parser("inspect", help="show what a model file holds",
@@ -372,7 +372,7 @@ def parser():
     p.add_argument("--calib-text", metavar="FILE", help="text to calibrate on (default: %s)" % DEFAULT_CORPUS)
     p.add_argument("--rows-step", type=int, default=4, metavar="N", help="use every N-th row (default: 4)")
     p.add_argument("--per-matrix", action="store_true", help="also break the error down by matrix name")
-    p.add_argument("--bench", metavar="PATH", help="the C bench tool")
+    p.add_argument("--bench", metavar="PATH", help="path to `bench` from nham (or set $KYSE_BENCH / put on PATH)")
     p.set_defaults(run=cmd_formats)
     return ap
 

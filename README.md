@@ -1,13 +1,11 @@
 # Kyse
 
-**Compressing Qwen3.5 for English, with every step measured.** Kyse takes the
-Qwen3.5-0.8B and 9B language models (text only) and makes them smaller and
-faster by pruning the vocabulary and quantizing the weights. It checks each
-step with held-out benchmarks.
+**Model modification for Qwen3.5 (English), with every step measured.** Kyse
+exports Hugging Face Qwen3.5-0.8B and 9B language models (text only) and
+modifies them to be smaller and faster via vocabulary pruning, grouped
+int8/int4 quantization, AWQ scaling, mixed precision, and low-rank corrections.
 
-It also comes with `qwen`, a small command-line tool to chat with the original
-or compressed models. It's plain C with three backends: a readable CPU
-reference, Apple Accelerate, and Metal.
+Inference (`qwen`, `bench`) lives in [`nham`](https://github.com/ygaraty/nham).
 
 ## Results
 
@@ -60,8 +58,7 @@ about 1.60 GB for the original, 0.67 GB for int8 and 0.49 GB for int4 mixed.
 
 This sample is small: 3.4 KB of WikiText, plus 10 ARC and 7 HellaSwag items
 (see [the 9B report](BENCHMARKS_9B.md)). AWQ and mixed precision haven't been
-run on 9B yet. These 9B results were recorded with the older FP32 KV cache;
-they are retained as historical measurements, not remeasured FP16 results.
+run on 9B yet; these measurements used an FP32 KV cache.
 
 ## The compression methods
 
@@ -223,12 +220,12 @@ All the int4 variants side by side, with every metric:
 
 ## How to compress a model: `kyse`
 
-`kyse` is the compression tool, a Python package managed with
-[uv](https://docs.astral.sh/uv/). It calls the C `bench` tool for the steps
-that run the model, so build that first:
+`kyse` is the model modification and compression package, managed with
+[uv](https://docs.astral.sh/uv/). When `kyse compress` needs token counting or
+AWQ calibration, it calls the external `bench` binary from
+[`nham`](https://github.com/ygaraty/nham) (`--bench`, `$KYSE_BENCH`, or `PATH`):
 
 ```sh
-make                                    # ./qwen, ./bench, the worker and the shared library
 uv sync --extra data                    # installs kyse (numpy; pyarrow for `kyse data`)
 ```
 
@@ -237,12 +234,12 @@ Then run it with `uv run kyse`. To have `kyse` on your PATH everywhere, run
 compressed model:
 
 ```sh
-hf download Qwen/Qwen3.5-0.8B --local-dir ../models/qwen3.5-0.8b
-uv run kyse export ../models/qwen3.5-0.8b qwen-0.8b     # -> qwen-0.8b/model.bin + tokenizer.bin (bf16)
+hf download Qwen/Qwen3.5-0.8B --local-dir models/qwen3.5-0.8b
+uv run kyse export models/qwen3.5-0.8b qwen-0.8b        # -> qwen-0.8b/model.bin + tokenizer.bin (bf16)
 uv run kyse data                                        # English corpus and benchmark sets into data/ (~52 MB)
 uv run kyse compress qwen-0.8b en-int4 -p int4-mixed    # -> en-int4/model.bin + tokenizer.bin
 uv run kyse inspect en-int4                             # what ended up in the file
-./qwen en-int4/model.bin                                # chat with it
+qwen en-int4/model.bin                                  # chat with it (using nham)
 ```
 
 `kyse compress` prints its plan before it starts, and `-n` prints only the
@@ -286,12 +283,12 @@ kyse compress qwen-0.8b en-int4 -p int4 --lowrank '*.wo' --rank 16
 | `--rank R` | 16 | rank of those corrections (a multiple of 4) |
 | `--calib-text FILE` | first corpus file | text to calibrate on |
 | `--calib STATS` | | statistics from `bench calib`, instead of calibrating |
-| `--bench PATH` | `./bench` | the C tool (also `$KYSE_BENCH`) |
+| `--bench PATH` | `$KYSE_BENCH` / `PATH` | external `bench` binary from [`nham`](https://github.com/ygaraty/nham) |
 
 Patterns are comma-separated `<layer>.<name>` globs: `'*.w_down'` is every
 layer's `w_down`, `'0.*'` all of layer 0. A pattern that matches nothing is an
-error, so a typo can't silently do nothing. The matrix names, as in
-`src/model.h` and `kyse inspect`:
+error, so a typo can't silently do nothing. The matrix names, as shown by
+`kyse inspect` (and defined in `modelfile.py`):
 
 - attention layers: `wq`, `wk`, `wv`, `wo`;
 - DeltaNet layers: `w_qkv`, `w_z`, `w_a`, `w_b`, `w_out`;
@@ -306,12 +303,12 @@ error, so a typo can't silently do nothing. The matrix names, as in
 | `kyse inspect <model>...` | architecture, size, bits per weight and the format of every matrix |
 | `kyse formats <model>` | compares candidate weight formats by activation-weighted error (research) |
 
-Measure a result with `bench` (see [Measuring](#measuring-bench)):
+Measure a result with [`nham`](https://github.com/ygaraty/nham)'s `bench` (see [Measuring](#measuring-bench)):
 
 ```sh
-./bench bpb en-int4/model.bin data/wiki.test.txt -k 8    # bits per byte
-./bench mc  en-int4/model.bin data/arc_easy.txt -k 250   # multiple choice
-./bench mc  en-int4/model.bin data/hellaswag.txt -k 80
+bench bpb en-int4/model.bin data/wiki.test.txt -k 8    # bits per byte
+bench mc  en-int4/model.bin data/arc_easy.txt -k 250   # multiple choice
+bench mc  en-int4/model.bin data/hellaswag.txt -k 80
 ```
 
 ### Qwen3.5-9B
@@ -321,94 +318,19 @@ embedding; both get the same vocabulary pruning, and `--embed` sets the
 format of both.
 
 ```sh
-hf download Qwen/Qwen3.5-9B --revision c202236235762e1c871ad0ccb60c8ee5ba337b9a --local-dir models/qwen3.5-9b
+hf download Qwen/Qwen3.5-9B --local-dir models/qwen3.5-9b
 uv run kyse export models/qwen3.5-9b models/9b
 uv run kyse compress models/9b en-9b-q8
-python3 scripts/benchmark.py models/9b en-9b-q8 --hellaswag-items 7    # the 9B smoke tests
 ```
 
 The exporter streams the safetensors shards, and `kyse compress` memory-maps
 its input, but individual matrices are still converted in memory. Allow about
 18 GB for the bf16 export.
 
-## Chatting with the models: `qwen`
+## Related Projects
 
-```sh
-./qwen en-q8/model.bin                          # interactive chat
-./qwen en-q8/model.bin -y "You are a pirate."   # with a system prompt
-./qwen en-q8/model.bin -i "Why is the sky blue?"  # one question, one answer
-./qwen en-q8/model.bin -r -i "Once upon a time"   # raw text completion, no chat template
-./qwen en-q8/model.bin -b cpu -t 0 -i "..."       # reference CPU backend, greedy
-```
-
-Chat remembers the conversation. Type `/reset` to start over and press
-Ctrl-D to quit. The tokenizer is read from next to the model file.
-
-| option | default | |
-|---|---|---|
-| `-i <text>` | | one-shot prompt instead of a chat |
-| `-y <text>` | | system prompt |
-| `-r` | | raw completion of `-i`, no chat template |
-| `-n <int>` | 1024 | max tokens per reply |
-| `-t <float>` | 0.7 | temperature, 0 = greedy |
-| `-p <float>` | 0.8 | top-p |
-| `-s <int>` | time | random seed |
-| `-c <int>` | 4096 | context length |
-| `-z <path>` | next to the model | tokenizer |
-| `-b <name>` | `metal` | backend: `metal`, `accelerate`, `cpu` |
-| `-v` | | print token ids and reply statistics |
-| `-q` | | hide reply statistics |
-
-`./qwen` with no arguments lists every option. Interactive chat prints a stats
-line to stderr after each reply: prompt/output token counts, prompt processing
-speed, TTFT, decode tok/s and ms/token, total time, context usage and stop reason.
-Use `-q` to hide stats, or `-v` to add token IDs and enable stats for one-shot
-replies as well.
-
-TTFT runs from the start of processing the submitted turn to the first output
-token being flushed, including tokenization, prompt evaluation and sampling;
-it excludes model loading and time spent typing. Prompt speed measures prompt
-evaluation through the first logits. Decode speed uses the intervals between
-output tokens, excluding the first-token wait and terminal EOS evaluation.
-Decode speed is `n/a` for zero- or one-token replies; TTFT is `n/a` when the
-model immediately returns EOS. Context usage counts evaluated tokens; the last
-emitted token is evaluated on the next step or closed by the next chat turn.
-
-Backends:
-
-- **Metal** runs every op as a GPU kernel, and the CPU waits once per token.
-- **Accelerate** uses Apple's BLAS for bf16 matrices. It expands them to f32,
-  so it needs much more memory, and it uses the reference code for int8/int4.
-- **cpu** is the plain C reference: slow, but the readable specification of
-  every op.
-
-## Local API for data jobs: Piara
-
-The Python HTTP server and CFFI binding now live in the sibling `../piara/`
-project. Kyse provides the shared C inference library and optional isolated
-worker. Piara exposes `/v1/completions`, `/v1/chat/completions`, SSE streaming,
-model discovery and token usage, with native inference on a dedicated thread.
-
-With Piara checked out alongside Kyse, run from the Kyse directory:
-
-```sh
-make library
-uv sync --project ../piara
-uv run --project ../piara piara-server --model en-9b-q8/model.bin --backend metal
-```
-
-Use `http://127.0.0.1:8000/v1` as an OpenAI client's `base_url`, with model
-`kyse` and any placeholder API key. Piara's README documents async jobs,
-streaming, supported parameters and limits. It locates the sibling Kyse checkout
-by default; set `KYSE_ROOT` or use `--library` for another installation.
-
-A [prior near-32k context smoke test](results/context32k/README.md) passed on
-Q8/Metal: 32,736 prompt tokens and successful retrieval from the beginning.
-That run used the older FP32 KV cache (2 GiB) and took 54 min 33 s to reach
-the first token. The merged runtime uses FP16 KV (1 GiB at 32k); those historical
-timings are not a new measurement of FP16. Use `--context 32768 --timeout 7200`
-for comparable long API requests. The benchmark itself is part of Piara
-(`piara-benchmark-context`).
+- [`nham`](https://github.com/ygaraty/nham): standalone C23/Metal inference engine (`qwen`), evaluation suite (`bench`), and shared library (`libkyse`).
+- [`piara`](https://github.com/ygaraty/piara): local OpenAI-compatible HTTP server built on `nham`.
 
 ## Measuring: `bench`
 
@@ -428,8 +350,8 @@ no `ref.bin` yet and writes the reference's 64 most likely tokens and their
 log-probs at every position. Later runs compare against them:
 
 ```sh
-./bench kl en-bf16/model.bin data/wiki.test.txt data/kl-ref.bin -k 4   # writes the reference
-./bench kl en-q4/model.bin   data/wiki.test.txt data/kl-ref.bin -k 4   # compares
+bench kl en-bf16/model.bin data/wiki.test.txt data/kl-ref.bin -k 4   # writes the reference
+bench kl en-q4/model.bin   data/wiki.test.txt data/kl-ref.bin -k 4   # compares
 ```
 
 KL counts every change in the predicted distribution, not only the change in
@@ -547,9 +469,9 @@ Interactive explainers, built with real numbers from this code:
 
 ## Code
 
-C/Metal sources and headers live in `src/`, the `kyse` Python package in
-`python/kyse/`, benchmark scripts in `scripts/`,
-and the companion HTTP API and CFFI binding in `../piara/`.
+The model-modification package lives in `python/kyse/`. Inference and serving
+live separately in [`nham`](https://github.com/ygaraty/nham) and
+[`piara`](https://github.com/ygaraty/piara).
 
 | file | what |
 |---|---|
@@ -557,33 +479,16 @@ and the companion HTTP API and CFFI binding in `../piara/`.
 | `python/kyse/export.py` | Hugging Face safetensors → `model.bin` + `tokenizer.bin` (stdlib only) |
 | `python/kyse/shrink.py` | compression: vocabulary, int8/int4, AWQ, mixed precision, low-rank (numpy) |
 | `python/kyse/modelfile.py` | the `model.bin` header and tensor order |
-| `python/kyse/native.py` | runs and caches `bench count` / `bench calib` |
+| `python/kyse/native.py` | finds, runs and caches external `nham` `bench count` / `bench calib` |
 | `python/kyse/formats.py` | compares candidate weight formats offline, by activation-weighted error |
 | `python/kyse/data.py` | downloads the English corpus and the benchmark sets (pyarrow) |
-| `scripts/benchmark.py` | runs the 9B smoke tests and saves the measurements |
-| `src/main.c` | `qwen`: command line, chat template, prompt + decode loop |
-| `src/kyse.h` + `src/kyse.c` | opaque shared-library API with recoverable errors and bounded prefill |
-| `src/library_pool.m` | Metal autorelease pools for shared-library calls |
-| `src/worker.c` | optional isolated subprocess engine |
-| `src/bench.c` | `bench`: bpb, mc, kl, calib, count |
-| `src/model.c` | loads `model.bin`, lays out the state, wires the forward pass |
-| `src/ops_ref.c` | reference C implementation of every op (the readable spec of the math) |
-| `src/backend.h` | compute backend interface and matrix formats |
-| `src/backend_cpu.c` | plain C backend (the reference ops) |
-| `src/backend_accelerate.c` | Accelerate BLAS matvec + reference ops |
-| `src/backend_metal.m` + `src/kernels.metal` | Metal: every op is a GPU kernel |
-| `src/tokenizer.c` | byte-level BPE + a hand-written version of Qwen's pre-tokenizer regex |
-| `src/sampler.c` | greedy / temperature + top-p |
-| `tests/` | synthetic checkpoints through export, compression and inference |
+| `tests/test_compress.py` | export, compression, pruning, AWQ, and CLI unit tests |
 
-**Tests:** `make test` runs synthetic tied and untied checkpoints through
-export, vocabulary pruning, bf16/int8/int4, and mixed precision with AWQ and
-low-rank corrections. It then checks C inference, reset, snapshot/restore, and
-loading of older files. It also checks that AWQ's rescaling leaves a layer's
-output unchanged, and drives the `kyse` command: presets, pattern checks,
-dry runs and error messages. `KYSE_TEST_METAL=1 make test` also compares
-Metal with the CPU reference. The CFFI and worker HTTP engines, streaming,
-cancellation, native ownership and error recovery are tested in Piara.
+**Tests:**
+
+```sh
+uv run python -m unittest discover -s tests
+```
 
 **File format:** `model.bin` is a small header followed by 64-byte-aligned
 tensors, memory-mapped at load time. Each version adds to the header:
@@ -592,31 +497,14 @@ tensors, memory-mapped at load time. Each version adds to the header:
 - v3: an untied output head;
 - v4: a format per matrix and optional low-rank corrections.
 
-`kyse export` writes v3, `kyse compress` writes v4, and the loader reads v1–v4.
-
-**Adding a backend:** `src/model.c` only wires ops together. Every op goes
-through the `Backend` vtable in `src/backend.h`: embed, matvec, rmsnorm, add,
-swiglu, attention, deltanet and sync.
-
-- Ops may run asynchronously; the CPU reads memory (the logits) only after
-  `sync()`.
-- The quickest start is to implement `matvec` only and reuse the `ref_*` ops
-  for the rest, as `src/backend_accelerate.c` does.
-- To register it, add an `extern Backend backend_xxx;` and list it in
-  `backends[]`.
+`kyse export` writes v3, `kyse compress` writes v4, and `nham` reads v1–v4.
 
 ## Notes
 
-- Tokens are processed one at a time, prompt included (no batched prefill).
-- Activations and the recurrent state are f32; the KV cache is f16.
-- The pre-tokenizer treats every non-ASCII byte as a letter. That's exact for
-  ASCII and very close for everything else. There's no NFC normalization.
-- The chat template is hard-coded to non-thinking mode.
-- Chat keeps the whole conversation in the context. When it fills up, use
-  `/reset`, or start with a larger `-c`.
-- The vision tower and the MTP head are ignored.
-- It's developed and measured on macOS (Apple M1 and M5). The CPU backend is
-  plain C23 and should build elsewhere, but only macOS has been tested.
+- Text-only: the vision tower and MTP head are ignored during export.
+- Vocabulary pruning preserves all 256 single bytes, special tokens, chat
+  template words, and intermediate BPE merge tokens.
+- Benchmarks were developed and measured on macOS (Apple M1 and M5) using `nham`.
 
 ## License
 

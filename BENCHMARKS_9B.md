@@ -2,10 +2,9 @@
 
 Measured on 2026-11-20, Apple M5 (10-core GPU), 24 GB unified memory, Metal backend. Text only; no vision or MTP.
 
-Source: [Qwen/Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B), revision `c202236235762e1c871ad0ccb60c8ee5ba337b9a`.
+Source: [Qwen/Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B).
 
-These are historical FP32 KV-cache measurements. The merged runtime now uses
-FP16 KV; these scores and timings were not rerun or relabeled as FP16 results.
+Measured with an FP32 KV cache.
 
 ## Results
 
@@ -44,23 +43,17 @@ Artifacts:
 
 ## Reproduce
 
-From the repository directory, after downloading the checkpoint and running `scripts/data.py`:
+After downloading the Hugging Face checkpoint and running `uv run kyse data`:
 
 ```sh
-make
-python3 scripts/export.py models/qwen3.5-9b models/9b
-./bench count models/9b/tokenizer.bin data/english.txt > data/counts-9b.txt
-python3 scripts/shrink.py models/9b/model.bin models/9b/tokenizer.bin data/counts-9b.txt en-9b-q8 --quant q8
-python3 scripts/shrink.py models/9b/model.bin models/9b/tokenizer.bin data/counts-9b.txt en-9b-q4 --quant q4
-python3 scripts/benchmark.py models/9b en-9b-q8 en-9b-q4 --hellaswag-items 7
-./qwen en-9b-q8/model.bin -b metal -i "Explain how a rainbow forms."
+uv run kyse export models/qwen3.5-9b models/9b
+uv run kyse compress models/9b en-9b-q8
+uv run kyse compress models/9b en-9b-q4 -p int4-plain
 ```
 
-The runner writes live raw logs, measurements after each completed model, and bounds each command to 900 seconds by default. `--reuse-logs` explicitly reuses logs from identical model/settings; an interrupted multiple-choice log is accepted only when its last fully scored item matches the requested sample size.
-
-The Metal backend now maps only each bound tensor, rather than large overlapping suffixes of the checkpoint, and surfaces command-buffer errors. CPU/Metal parity tests cover synthetic sharded tied/untied models, BF16/Q8/Q4, state reset, snapshots, and old-format loading:
+Run the smoke benchmarks and interactive generation using [`nham`](https://github.com/ygaraty/nham):
 
 ```sh
-make test
-KYSE_TEST_METAL=1 make test
+python3 scripts/benchmark.py models/9b en-9b-q8 en-9b-q4 --data-dir /path/to/data --hellaswag-items 7
+qwen en-9b-q8/model.bin -b metal -i "Explain how a rainbow forms."
 ```

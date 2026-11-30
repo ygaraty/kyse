@@ -1,28 +1,39 @@
 """
-The steps that run the model, done by the C `bench` tool: token counts for the
-vocabulary, and activation statistics for AWQ. Their results are cached in a
-.kyse directory next to the source model, keyed by everything they depend on,
-so a second compression of the same model reuses them.
+External `bench` tool hooks used during compression: token counts for vocabulary
+pruning (`bench count`), and activation statistics for AWQ (`bench calib`).
+`bench` is provided by nham (https://github.com/ygaraty/nham) and resolved via
+--bench, $KYSE_BENCH, ./bench, or PATH. Results are cached in a .kyse directory
+next to the source model so a second compression reuses them.
 """
-import hashlib, os, subprocess
+import hashlib, os, shutil, subprocess
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]  # the checkout, when installed from it (editable)
+NHAM_URL = "https://github.com/ygaraty/nham"
 
 
 class KyseError(Exception):
     """An error with a message for the user; the CLI prints it without a traceback."""
 
 
+def _is_exec(path):
+    return bool(path) and Path(path).is_file() and os.access(path, os.X_OK)
+
+
 def find_bench(explicit=None):
-    """The `bench` binary: --bench, $KYSE_BENCH, ./bench, or the checkout's."""
-    for c in (explicit, os.environ.get("KYSE_BENCH"), "bench", REPO / "bench"):
-        if c and Path(c).is_file() and os.access(c, os.X_OK):
-            return str(Path(c).resolve())
+    """Locate the external `bench` binary: --bench, $KYSE_BENCH, ./bench, or PATH."""
     if explicit:
+        if _is_exec(explicit):
+            return str(Path(explicit).resolve())
         raise KyseError("no executable bench at %s" % explicit)
-    hint = " (run `make` in %s)" % REPO if (REPO / "Makefile").exists() else ""
-    raise KyseError("this step needs the C `bench` tool%s; or point to it with --bench or $KYSE_BENCH" % hint)
+
+    for c in (os.environ.get("KYSE_BENCH"), "bench", shutil.which("bench")):
+        if _is_exec(c):
+            return str(Path(c).resolve())
+
+    raise KyseError(
+        "this step needs the `bench` tool from nham (%s); pass --bench, set $KYSE_BENCH, "
+        "or put `bench` on PATH (or skip with --counts / --calib / --keep-vocab / --no-awq)" % NHAM_URL
+    )
 
 
 def _fingerprint(*parts):
